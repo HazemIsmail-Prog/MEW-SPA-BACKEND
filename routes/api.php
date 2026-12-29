@@ -105,5 +105,11 @@ Route::prefix('v1')->group(function (): void {
         Route::post('queue/start', [QueueController::class, 'start']);
         Route::post('queue/stop', [QueueController::class, 'stop']);
         Route::post('queue/flush-failed', [QueueController::class, 'flushFailed']);
+        Route::post('queue/kill/{pid}', [QueueController::class, 'killWorker']);
+        Route::post('queue/restart', [QueueController::class, 'restart']);
+        Route::post('queue/restart-stuck', [QueueController::class, 'restartStuck']);
+        Route::post('queue/attachments/reset-stuck', [QueueController::class, 'resetStuckAttachments']);
+        Route::post('queue/attachments/{attachment}/restart', [QueueController::class, 'restartAttachment']);
+        Route::get('queue/workers', [QueueController::class, 'listWorkers']);
     });
 });
