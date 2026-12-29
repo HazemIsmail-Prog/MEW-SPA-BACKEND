@@ -659,7 +659,9 @@ class QueueController extends Controller
     }
 
     /**
-     * Every queue worker process on this server, with the command line.
+     * Every queue worker process belonging to THIS application, with
+     * the command line. The server may host other Laravel apps; their
+     * workers must never be counted, stopped or killed from here.
      *
      * @return array<int, array{pid: int, command: string, started_at: ?string}>
      */
@@ -679,6 +681,10 @@ class QueueController extends Controller
                 continue;
             }
 
+            if (! $this->isThisAppWorker($pid, $command)) {
+                continue;
+            }
+
             $workers[] = [
                 'pid' => $pid,
                 'command' => Str::limit($command, 160),
@@ -687,6 +693,50 @@ class QueueController extends Controller
         }
 
         return $workers;
+    }
+
+    /**
+     * Whether a queue-like process belongs to this application. Our
+     * own launcher always passes the absolute artisan path, so that
+     * alone identifies our workers on any OS. Workers started by an
+     * external supervisor may use a relative `artisan` path, in which
+     * case the process working directory (Linux /proc) must be this
+     * application's root. Anything else is treated as foreign and
+     * left strictly alone.
+     */
+    private function isThisAppWorker(int $pid, string $command): bool
+    {
+        $localArtisan = base_path('artisan');
+
+        // Containment first: app paths may contain spaces, which makes
+        // tokenising the command line unreliable.
+        if (str_contains($command, $localArtisan)) {
+            return true;
+        }
+
+        // An absolute artisan path that is not ours (including a
+        // symlink to another app's artisan) is a foreign worker.
+        if (preg_match('#(/[^\s\'"]+/artisan)(?:\s|$)#', $command, $matches)) {
+            $candidate = realpath($matches[1]);
+            $local = realpath($localArtisan);
+
+            return $candidate !== false && $local !== false && $candidate === $local;
+        }
+
+        $cwdLink = '/proc/'.$pid.'/cwd';
+
+        if (is_link($cwdLink)) {
+            $cwd = readlink($cwdLink);
+
+            if ($cwd !== false && $cwd !== '') {
+                $local = (string) (realpath(base_path()) ?: base_path());
+                $actual = (string) (realpath($cwd) ?: $cwd);
+
+                return rtrim($actual, '/') === rtrim($local, '/');
+            }
+        }
+
+        return false;
     }
 
     /**
