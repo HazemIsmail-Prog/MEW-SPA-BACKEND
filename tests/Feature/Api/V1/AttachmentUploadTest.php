@@ -86,6 +86,8 @@ class AttachmentUploadTest extends TestCase
 
         $this->assertNotNull($attachment);
         $this->assertSame($this->admin->id, $attachment->user_id);
+        // Direct-to-S3 uploads need the multipart upload created at initiate.
+        $this->assertSame('test-upload-id', $attachment->s3_upload_id);
         $this->assertStringStartsWith('Attachments/'.$this->correspondence->id.'/', $attachment->file);
         $response->assertJsonMissingPath('data.file');
         $response->assertJsonMissingPath('data.file_path');

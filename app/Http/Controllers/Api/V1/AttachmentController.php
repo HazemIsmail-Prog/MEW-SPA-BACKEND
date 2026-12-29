@@ -55,6 +55,23 @@ class AttachmentController extends Controller
 
         $key = 'Attachments/'.$correspondence->id.'/'.Str::uuid().'.'.$extension;
 
+        // The browser uploads parts directly to S3 with presigned URLs,
+        // so the multipart upload must exist before any part is sent.
+        $uploadId = null;
+
+        if (Attachment::disk() === 's3') {
+            try {
+                $uploadId = $this->multipart->createUpload($key, $mimeType);
+            } catch (Throwable $exception) {
+                Log::error('Failed to create multipart upload: '.$exception->getMessage(), [
+                    'correspondence_id' => $correspondence->id,
+                    'file' => $key,
+                ]);
+
+                return response()->json(['message' => 'Failed to start the upload.'], 502);
+            }
+        }
+
         $attachment = Attachment::create([
             'correspondence_id' => $correspondence->id,
             'user_id' => $request->user()->id,
@@ -64,7 +81,7 @@ class AttachmentController extends Controller
             'extension' => $extension,
             'mime_type' => $mimeType,
             'size_bytes' => $sizeBytes,
-            's3_upload_id' => null,
+            's3_upload_id' => $uploadId,
         ]);
 
         // Upload watchdog: if the browser disappears before handoff or
@@ -289,6 +306,7 @@ class AttachmentController extends Controller
         $attachment->update([
             'handoff_completed_at' => $attachment->handoff_completed_at ?? now(),
             's3_upload_id' => null,
+            'upload_progress' => 100,
             'mime_type' => $head['content_type'] ?? $attachment->mime_type,
         ]);
 
