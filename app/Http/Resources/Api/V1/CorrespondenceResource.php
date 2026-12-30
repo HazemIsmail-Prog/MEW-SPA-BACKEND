@@ -41,6 +41,7 @@ class CorrespondenceResource extends JsonResource
             'children' => $children,
             'children_count' => count($children),
             'attachments_count' => $this->attachments_count ?? $this->attachments()->count(),
+            'incomplete_attachments_count' => (int) ($this->incomplete_attachments_count ?? $this->attachments()->whereNull('verified_at')->count()),
             'from_id' => $this->from_id,
             'to_id' => $this->to_id,
             'sender' => $this->whenLoaded('sender', fn () => $this->sender !== null ? ['id' => $this->sender->id, 'name' => $this->sender->name] : null),
@@ -247,6 +248,7 @@ class CorrespondenceResource extends JsonResource
                 'followers' => $child->relationLoaded('users')
                     ? $child->users->map(fn ($user): array => ['id' => $user->id, 'name' => $user->name])->values()
                     : $child->users()->select('users.id', 'users.name')->get()->map(fn ($user): array => ['id' => $user->id, 'name' => $user->name])->values(),
+                'incomplete_attachments_count' => (int) ($child->getAttribute('incomplete_attachments_count') ?? $child->attachments()->whereNull('verified_at')->count()),
                 'alertable' => $childAlertable,
                 'completed_steps_count' => $childCompleted,
                 'pending_steps_count' => $childPending,

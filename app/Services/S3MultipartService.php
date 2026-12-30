@@ -9,7 +9,7 @@ use Illuminate\Support\Facades\Storage;
 
 class S3MultipartService
 {
-    private const MIN_PART_SIZE = 10 * 1024 * 1024;
+    private const MIN_PART_SIZE = 25 * 1024 * 1024;
 
     private const MAX_PARTS = 10000;
 
@@ -19,8 +19,9 @@ class S3MultipartService
 
     /**
      * Plan multipart splitting for a declared size. S3 requires every
-     * part except the last to be at least 5 MiB; we use 10 MiB minimum
-     * so a 10 GiB file stays at ~1024 parts.
+     * part except the last to be at least 5 MiB; we use 25 MiB minimum
+     * so a 10 GiB file stays at ~410 parts with larger, more
+     * throughput-efficient uploads.
      *
      * @return array{part_size: int, parts_count: int}
      */

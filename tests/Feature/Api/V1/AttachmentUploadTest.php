@@ -399,6 +399,32 @@ class AttachmentUploadTest extends TestCase
         $this->assertSame(3, $item['attachments_count']);
     }
 
+    public function test_correspondence_index_includes_incomplete_attachments_count(): void
+    {
+        $superAdmin = User::factory()->superAdmin()->create();
+        $correspondence = Correspondence::factory()->create(['from_id' => $superAdmin->party_id]);
+        Attachment::factory()->count(2)->for($correspondence, 'correspondence')->create();
+        Attachment::factory()->uploading()->for($correspondence, 'correspondence')->create();
+        Attachment::factory()->processing()->for($correspondence, 'correspondence')->create();
+        Attachment::factory()->for($correspondence, 'correspondence')->create([
+            'verified_at' => null,
+            'failure_reason' => 'Upload failed.',
+        ]);
+        $completed = Correspondence::factory()->create(['from_id' => $superAdmin->party_id]);
+        Attachment::factory()->count(2)->for($completed, 'correspondence')->create();
+
+        Sanctum::actingAs($superAdmin);
+
+        $items = collect($this->getJson('/api/v1/correspondences')->assertOk()->json('data'));
+        $item = $items->firstWhere('id', $correspondence->id);
+        $completedItem = $items->firstWhere('id', $completed->id);
+
+        $this->assertNotNull($item);
+        $this->assertSame(3, $item['incomplete_attachments_count']);
+        $this->assertNotNull($completedItem);
+        $this->assertSame(0, $completedItem['incomplete_attachments_count']);
+    }
+
     public function test_service_presigns_part_url_without_network(): void
     {
         $service = new S3MultipartService;

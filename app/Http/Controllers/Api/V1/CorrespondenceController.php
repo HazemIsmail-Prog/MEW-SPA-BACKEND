@@ -64,6 +64,7 @@ class CorrespondenceController extends Controller
         $correspondences = Correspondence::query()
             ->with(['creator', 'creator.parties', 'projects', 'users', 'tags', 'steps', 'uncompletedSteps', 'parents', 'children', 'children.parents', 'children.sender', 'children.receiver', 'children.projects', 'children.users', 'children.steps', 'children.uncompletedSteps', 'sender', 'receiver'])
             ->withCount('attachments')
+            ->withCount(['attachments as incomplete_attachments_count' => fn (Builder $query) => $query->whereNull('verified_at')])
             ->when($authPartyId !== null, fn (Builder $query) => $query->where(function (Builder $query) use ($authPartyId): void {
                 $query->where('to_id', $authPartyId)->orWhere('from_id', $authPartyId);
             }))
