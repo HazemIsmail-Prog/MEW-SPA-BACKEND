@@ -29,7 +29,7 @@ Cookie-based, **not** bearer tokens in `localStorage`. The SPA and API must shar
 
 ```ini
 # .env
-FRONTEND_URL=http://localhost:5173
+FRONTEND_URLS=http://localhost:5173
 SANCTUM_STATEFUL_DOMAINS=localhost:5173,127.0.0.1:5173
 SESSION_DOMAIN=null
 ```

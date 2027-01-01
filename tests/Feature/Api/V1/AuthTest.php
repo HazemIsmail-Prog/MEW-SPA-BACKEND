@@ -96,6 +96,50 @@ class AuthTest extends TestCase
         $this->getJson('/api/v1/auth/me')->assertUnauthorized();
     }
 
+    public function test_bearer_token_authenticates_me_without_session(): void
+    {
+        $user = User::factory()->create();
+        $plainTextToken = $user->createToken('spa')->plainTextToken;
+
+        $this->withHeaders(['Authorization' => 'Bearer '.$plainTextToken])
+            ->getJson('/api/v1/auth/me')
+            ->assertOk()
+            ->assertJsonPath('data.id', $user->id);
+    }
+
+    public function test_login_issues_a_working_bearer_token(): void
+    {
+        $user = User::factory()->create(['username' => 'token-user', 'password' => 'password']);
+
+        $response = $this->postJson('/api/v1/auth/login', [
+            'username' => 'token-user',
+            'password' => 'password',
+        ])->assertOk()->assertJsonPath('data.id', $user->id);
+
+        $plainTextToken = $response->json('token');
+        $this->assertIsString($plainTextToken);
+        $this->assertNotSame('', $plainTextToken);
+        $this->assertDatabaseHas('personal_access_tokens', ['tokenable_id' => $user->id]);
+    }
+
+    public function test_logout_revokes_the_bearer_token(): void
+    {
+        $user = User::factory()->create();
+        $accessToken = $user->createToken('spa');
+        $plainTextToken = $accessToken->plainTextToken;
+
+        $this->withHeaders(['Authorization' => 'Bearer '.$plainTextToken])
+            ->postJson('/api/v1/auth/logout')
+            ->assertOk();
+
+        $this->assertDatabaseMissing('personal_access_tokens', ['id' => $accessToken->accessToken->id]);
+
+        $this->app['auth']->forgetGuards();
+        $this->withHeaders(['Authorization' => 'Bearer '.$plainTextToken])
+            ->getJson('/api/v1/auth/me')
+            ->assertUnauthorized();
+    }
+
     public function test_user_can_update_password(): void
     {
         $user = User::factory()->create(['password' => 'password']);
@@ -115,5 +159,22 @@ class AuthTest extends TestCase
         ])->assertOk();
 
         $this->assertTrue(Hash::check('new-secret-password', $user->fresh()->password));
+    }
+
+    public function test_password_change_revokes_other_tokens_but_keeps_current(): void
+    {
+        $user = User::factory()->create(['password' => 'password']);
+        $current = $user->createToken('spa');
+        $other = $user->createToken('spa');
+
+        $this->withHeaders(['Authorization' => 'Bearer '.$current->plainTextToken])
+            ->putJson('/api/v1/auth/password', [
+                'current_password' => 'password',
+                'password' => 'new-secret-password',
+                'password_confirmation' => 'new-secret-password',
+            ])->assertOk();
+
+        $this->assertDatabaseHas('personal_access_tokens', ['id' => $current->accessToken->id]);
+        $this->assertDatabaseMissing('personal_access_tokens', ['id' => $other->accessToken->id]);
     }
 }

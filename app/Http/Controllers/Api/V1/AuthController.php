@@ -15,6 +15,7 @@ use Illuminate\Support\Facades\Cookie;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
+use Laravel\Sanctum\PersonalAccessToken;
 
 class AuthController extends Controller
 {
@@ -54,11 +55,36 @@ class AuthController extends Controller
             $request->session()->regenerate();
         }
 
-        return $this->userResponse($request, $user);
+        // Also issue a bearer token: when the SPA origin and the API
+        // origin are on different registrable domains (e.g. a custom
+        // frontend domain against a *.hostingersite.com API), browsers
+        // will not send/read the SameSite=Lax session cookies cross-site,
+        // so cookie auth cannot work there and the SPA authenticates
+        // with this token instead. Cookie auth keeps working unchanged
+        // for same-site/stateful origins.
+        $token = $this->issueToken(
+            $user,
+            'spa',
+            ['*'],
+            $request->boolean('remember') ? now()->addDays(30) : now()->addDay(),
+        );
+
+        return response()->json([
+            'data' => $this->userPayload($request, $user),
+            'token' => $token,
+        ]);
     }
 
     public function logout(Request $request): JsonResponse
     {
+        // Revoke the bearer token when this request authenticated with
+        // one (Sanctum::actingAs in tests uses a TransientToken, which
+        // has no database row to delete).
+        $currentToken = $request->user()?->currentAccessToken();
+        if ($this->isDatabaseToken($currentToken)) {
+            $currentToken->delete();
+        }
+
         Auth::guard('web')->logout();
 
         if ($request->hasSession()) {
@@ -106,6 +132,13 @@ class AuthController extends Controller
         abort_unless($request->user()?->hasPermission('users.impersonate') ?? false, 403);
         abort_if($request->cookie('impersonator_id') !== null, 403);
 
+        $currentToken = $request->user()->currentAccessToken();
+        $isImpersonatingWithToken = $this->isDatabaseToken($currentToken)
+            && collect($currentToken->abilities)->contains(
+                fn (string $ability): bool => str_starts_with($ability, 'impersonator:')
+            );
+        abort_if($isImpersonatingWithToken, 403);
+
         $validated = $request->validate([
             'user_id' => ['required', 'integer', 'exists:users,id'],
         ]);
@@ -127,6 +160,24 @@ class AuthController extends Controller
         $originalId = $request->user()->id;
         $originalName = $request->user()->name;
 
+        // Bearer-token mode: hand back a token for the target carrying
+        // the original user's id as an ability, so stopping the
+        // impersonation can verify the presented original token. The
+        // SPA stashes its own token and swaps to this one.
+        if ($this->isDatabaseToken($currentToken)) {
+            $plainTextToken = $this->issueToken(
+                $target,
+                'impersonate',
+                ["impersonator:{$originalId}"],
+                $currentToken->expires_at ?? now()->addDay(),
+            );
+
+            return response()->json([
+                'data' => $this->userPayload($request, $target, ['id' => $originalId, 'name' => $originalName], false),
+                'token' => $plainTextToken,
+            ]);
+        }
+
         $this->loginAsUser($target);
 
         return $this->userResponse($request, $target, ['id' => $originalId, 'name' => $originalName], false)
@@ -145,6 +196,37 @@ class AuthController extends Controller
 
     public function stopImpersonating(Request $request): JsonResponse
     {
+        // Bearer-token mode: the SPA presents its stashed original token
+        // in X-Impersonator-Token. It is accepted only when it belongs
+        // to the user recorded in this impersonation token's ability.
+        // Both tokens are then revoked and a fresh token is issued.
+        $currentToken = $request->user()?->currentAccessToken();
+        if ($this->isDatabaseToken($currentToken)) {
+            $impersonatorAbility = collect($currentToken->abilities)->first(
+                fn (string $ability): bool => str_starts_with($ability, 'impersonator:')
+            );
+            $presentedToken = $request->header('X-Impersonator-Token');
+            $originalToken = filled($presentedToken) ? PersonalAccessToken::findToken($presentedToken) : null;
+
+            abort_unless(
+                $impersonatorAbility !== null
+                && $originalToken !== null
+                && $originalToken->tokenable_type === User::class
+                && (int) $originalToken->tokenable_id === (int) Str::after($impersonatorAbility, 'impersonator:'),
+                403,
+            );
+
+            $original = User::query()->findOrFail($originalToken->tokenable_id);
+            $expiresAt = $originalToken->expires_at ?? now()->addDay();
+            $currentToken->delete();
+            $originalToken->delete();
+
+            return response()->json([
+                'data' => $this->userPayload($request, $original, null, false),
+                'token' => $this->issueToken($original, 'spa', ['*'], $expiresAt),
+            ]);
+        }
+
         $impersonatorId = $this->impersonatorIdFromRequest($request);
 
         abort_unless(filled($impersonatorId), 403);
@@ -164,14 +246,42 @@ class AuthController extends Controller
     }
 
     /**
-     * @param  array{id: int, name: string}|null  $impersonator
+     * Whether the request authenticated with a real bearer token row.
+     * Sanctum::actingAs() substitutes a Mockery mock of the token model
+     * in tests, which passes instanceof but has no database row — those
+     * requests must keep using the cookie flow.
      */
-    private function userResponse(Request $request, User $user, ?array $impersonator = null, bool $resolveImpersonatorFromCookie = true): JsonResponse
+    private function isDatabaseToken(mixed $token): bool
+    {
+        return $token instanceof PersonalAccessToken && $token->exists;
+    }
+
+    /**
+     * @param  list<string>  $abilities
+     */
+    private function issueToken(User $user, string $name, array $abilities = ['*'], ?\DateTimeInterface $expiresAt = null): string
+    {
+        return $user->createToken($name, $abilities, $expiresAt)->plainTextToken;
+    }
+
+    /**
+     * @param  array{id: int, name: string}|null  $impersonator
+     * @return array<string, mixed>
+     */
+    private function userPayload(Request $request, User $user, ?array $impersonator = null, bool $resolveImpersonatorFromCookie = true): array
     {
         $data = (new UserResource($user->load(['projects', 'permissions', 'parties'])))->resolve($request);
         $data['impersonator'] = $resolveImpersonatorFromCookie ? $this->impersonatorPayload($request) : $impersonator;
 
-        return response()->json(['data' => $data]);
+        return $data;
+    }
+
+    /**
+     * @param  array{id: int, name: string}|null  $impersonator
+     */
+    private function userResponse(Request $request, User $user, ?array $impersonator = null, bool $resolveImpersonatorFromCookie = true): JsonResponse
+    {
+        return response()->json(['data' => $this->userPayload($request, $user, $impersonator, $resolveImpersonatorFromCookie)]);
     }
 
     /**

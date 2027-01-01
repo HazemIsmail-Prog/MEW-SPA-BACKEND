@@ -54,7 +54,10 @@ return [
 
     'url' => env('APP_URL', 'http://localhost'),
 
-    'frontend_url' => env('FRONTEND_URL', 'http://localhost:5173'),
+    // FRONTEND_URLS may contain several comma-separated origins for CORS
+    // (see config/cors.php); the first one is the primary frontend used
+    // for redirects (e.g. the guest login bounce in routes/api.php).
+    'frontend_url' => trim(explode(',', (string) env('FRONTEND_URLS', 'http://localhost:5173'))[0]),
 
     /*
     |--------------------------------------------------------------------------
